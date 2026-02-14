@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gravity Meter - Soil Moisture Dashboard</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"
+        type="text/javascript"></script>
+    <style>
+        :root {
+            --primary-color: #2b7a78;
+            --soil-color: #5d4037;
+            --water-color: #3aafa9;
+            --sky-color: #def2f1;
+            --text-color: #17252a;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 0;
+            background-color: var(--sky-color);
+            color: var(--text-color);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            margin: 0;
+            color: var(--primary-color);
+        }
+
+        p {
+            font-size: 1.1rem;
+            color: #555;
+        }
+
+        /* Gravity Meter Container */
+        .meter-container {
+            position: relative;
+            width: 150px;
+            height: 400px;
+            background: linear-gradient(to bottom, var(--sky-color) 0%, rgba(93, 64, 55, 0.2) 60%, var(--soil-color) 100%);
+            border: 4px solid var(--primary-color);
+            border-radius: 20px;
+            overflow: hidden;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+            margin-bottom: 30px;
+            display: flex;
+            justify-content: center;
+        }
+
+        /* Scale markings */
+        .scale {
+            position: absolute;
+            right: 10px;
+            top: 0;
+            bottom: 0;
+            width: 20px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px 0;
+            font-size: 0.8rem;
+            color: #555;
+            z-index: 10;
+        }
+
+        .level-marker {
+            width: 100%;
+            height: 1px;
+            background-color: rgba(0, 0, 0, 0.3);
+            position: relative;
+        }
+
+        .level-marker::after {
+            content: attr(data-label);
+            position: absolute;
+            right: 25px;
+            top: -8px;
+            white-space: nowrap;
+        }
+
+        /* The Falling Icon */
+        #gravity-icon {
+            position: absolute;
+            font-size: 3rem;
+            /* Start at top */
+            top: 10%;
+            transition: top 1s cubic-bezier(0.4, 0, 0.2, 1);
+            filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.3));
+            z-index: 20;
+            cursor: pointer;
+        }
+
+        /* Controls */
+        .controls {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            align-items: center;
+        }
+
+        .water-btn {
+            background-color: var(--water-color);
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            font-size: 1.2rem;
+            font-weight: bold;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s, background-color 0.2s;
+            box-shadow: 0 5px 15px rgba(58, 175, 169, 0.4);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .water-btn:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 8px 20px rgba(58, 175, 169, 0.6);
+            background-color: #2c9691;
+        }
+
+        .water-btn:active {
+            transform: translateY(1px);
+        }
+
+        .status {
+            font-size: 0.9rem;
+            color: #777;
+            margin-top: 10px;
+            background: rgba(255, 255, 255, 0.8);
+            padding: 5px 10px;
+            border-radius: 4px;
+        }
+
+        /* Simulation Toggle */
+        .sim-control {
+            margin-top: 20px;
+            font-size: 0.9rem;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        /* Floating Animation for "alive" feel */
+        @keyframes float-idle {
+
+            0%,
+            100% {
+                transform: translateY(0);
+            }
+
+            50% {
+                transform: translateY(-5px);
+            }
+        }
+
+        .floating {
+            animation: float-idle 3s ease-in-out infinite;
+        }
+    </style>
+</head>
+
+<body>
+
+    <header>
+        <h1>Gravity Meter</h1>
+        <p>Soil Moisture Visualizer</p>
+    </header>
+
+    <div class="meter-container">
+        <div class="scale">
+            <div style="position: absolute; top: 10%; right: 0;">Wet</div>
+            <div style="position: absolute; top: 50%; right: 0;">Moist</div>
+            <div style="position: absolute; top: 90%; right: 0;">Dry</div>
+        </div>
+        <!-- Use a water drop emoji or leaf -->
+        <div id="gravity-icon" class="floating">💧</div>
+    </div>
+
+    <div class="controls">
+        <button id="waterBtn" class="water-btn">
+            <span>🚿</span> Water Plant
+        </button>
+        <div id="connectionStatus" class="status">Connecting to MQTT...</div>
+    </div>
+
+    <div class="sim-control">
+        <input type="checkbox" id="simMode" checked>
+        <label for="simMode">Simulate Drying (Auto-Drop)</label>
+    </div>
+
+    <script>
+        // --- Configuration ---
+        // Using a public broker for demonstration. In production, use your own HiveMQ credentials.
+        const MQTT_BROKER = "broker.hivemq.com";
+        const MQTT_PORT = 8000; // WebSocket port
+        const MQTT_CLIENT_ID = "gravity-meter-" + Math.random().toString(16).substr(2, 8);
+
+        // Topics
+        const TOPIC_MOISTURE = "garden/gravity/moisture"; // 0 (dry) to 100 (wet)
+        const TOPIC_PUMP = "garden/gravity/pump";         // "ON" or "OFF"
+
+        // --- Variables ---
+        let client;
+        let currentMoisture = 100; // Start at 100% (Top)
+        let simulationInterval;
+
+        // --- DOM Elements ---
+        const icon = document.getElementById('gravity-icon');
+        const waterBtn = document.getElementById('waterBtn');
+        const statusEl = document.getElementById('connectionStatus');
+        const simModeCheckbox = document.getElementById('simMode');
+
+        // --- MQTT Setup ---
+        function initMQTT() {
+            try {
+                client = new Paho.MQTT.Client(MQTT_BROKER, MQTT_PORT, MQTT_CLIENT_ID);
+
+                client.onConnectionLost = onConnectionLost;
+                client.onMessageArrived = onMessageArrived;
+
+                client.connect({
+                    onSuccess: onConnect,
+                    onFailure: onFailure,
+                    useSSL: true // HiveMQ public broker supports SSL mostly
+                });
+            } catch (err) {
+                console.error("MQTT Init Error:", err);
+                statusEl.textContent = "MQTT Init Failed";
+            }
+        }
+
+        function onConnect() {
+            console.log("MQTT Connected");
+            statusEl.textContent = "Connected to " + MQTT_BROKER;
+            // Subscribe to moisture updates from ESP32
+            client.subscribe(TOPIC_MOISTURE);
+        }
+
+        function onFailure(responseObject) {
+            console.log("MQTT Connection Failed: " + responseObject.errorMessage);
+            statusEl.textContent = "Connection Failed. Retrying...";
+            setTimeout(initMQTT, 5000);
+        }
+
+        function onConnectionLost(responseObject) {
+            if (responseObject.errorCode !== 0) {
+                console.log("Correction Lost: " + responseObject.errorMessage);
+                statusEl.textContent = "Connection Lost";
+                // Optional: Auto-reconnect logic could go here
+            }
+        }
+
+        function onMessageArrived(message) {
+            console.log("Msg arrived: " + message.payloadString);
+            if (message.destinationName === TOPIC_MOISTURE) {
+                // If we get real data, disable simulation maybe? 
+                // For now, let's just update the visual
+                const val = parseInt(message.payloadString);
+                if (!isNaN(val)) {
+                    updateGravityMeter(val);
+                    // Override local moisture var
+                    currentMoisture = val;
+                }
+            }
+        }
+
+        // --- Logic ---
+
+        // Map moisture (0-100) to Position (Top % to Bottom %)
+        // 100% Moisture = 10% Top (High up, floating)
+        // 0% Moisture = 90% Top (Fallen down)
+        function updateGravityMeter(moistureLevel) {
+            // Clamp value
+            moistureLevel = Math.max(0, Math.min(100, moistureLevel));
+
+            // Invert logic: High moisture = Low Top value (10%)
+            // Low moisture = High Top value (90%)
+            const minTop = 10;
+            const maxTop = 90;
+
+            // Linear interpolation
+            const newTop = maxTop - ((moistureLevel / 100) * (maxTop - minTop));
+
+            icon.style.top = newTop + "%";
+
+            // Changes icon based on state?
+            if (moistureLevel < 30) {
+                icon.innerText = "🍂"; // Dry leaf
+                // icon.classList.remove("floating"); // Stop floating if fully grounded?
+            } else {
+                icon.innerText = "💧";
+                // icon.classList.add("floating");
+            }
+        }
+
+        function waterPlant() {
+            // 1. Send Command to ESP32
+            if (client && client.isConnected()) {
+                const message = new Paho.MQTT.Message("ON");
+                message.destinationName = TOPIC_PUMP;
+                client.send(message);
+                console.log("Sent ON to " + TOPIC_PUMP);
+            } else {
+                console.warn("MQTT not connected, command not sent.");
+            }
+
+            // 2. Visual "Restore Gravity" - Float back up
+            currentMoisture = 100;
+            updateGravityMeter(currentMoisture);
+        }
+
+        // --- Simulation Loop (Simulated Gravity/Drying) ---
+        function startSimulation() {
+            if (simulationInterval) clearInterval(simulationInterval);
+
+            simulationInterval = setInterval(() => {
+                if (simModeCheckbox.checked) {
+                    // Decrease moisture (Dry out)
+                    if (currentMoisture > 0) {
+                        currentMoisture -= 5; // Dry by 5% every tick
+                        updateGravityMeter(currentMoisture);
+
+                        // Simulate sending this update as if it came from ESP32 (Internal test)
+                        // In real world, ESP32 sends this.
+                    }
+                }
+            }, 1000); // Every second
+        }
+
+        // --- Event Listeners ---
+        waterBtn.addEventListener('click', waterPlant);
+
+        // Start
+        initMQTT();
+        startSimulation();
+        updateGravityMeter(currentMoisture); // Init state
+
+    </script>
+</body>
+
+</html>
